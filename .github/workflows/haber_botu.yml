@@ -1,0 +1,49 @@
+name: 7-24 Canli Haber Avcisi (EN & TR)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patrol-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Repoyu Cek
+        uses: actions/checkout@v4
+
+      - name: Python Kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: FFmpeg ve Turkce Destekli Fontlari Kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation
+
+      - name: Kutuphaneleri Yukle
+        run: |
+          pip install edge-tts google-genai requests google-api-python-client google-auth-oauthlib
+
+      - name: Haber Radarini Calistir (EN + TR)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN_EN: ${{ secrets.YT_REFRESH_TOKEN_EN }}
+          YT_REFRESH_TOKEN_TR: ${{ secrets.YT_REFRESH_TOKEN_TR }}
+        run: python news_bot.py
+
+      - name: 60 Gun Reset & Radar Hafiza Kaydi
+        run: |
+          date -u +"%Y-%m-%d %H:%M:%S UTC" > heartbeat.txt
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add heartbeat.txt radar_state.json
+          git diff --quiet && git diff --staged --quiet || git commit -m "Keep-alive & radar state update"
+          git push
