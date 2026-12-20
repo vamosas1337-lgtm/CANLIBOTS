@@ -28,7 +28,6 @@ YT_REFRESH_TOKEN_TR = os.environ.get("YT_REFRESH_TOKEN_TR")
 STATE_FILE = "radar_state.json"
 COOLDOWN_SECONDS = 5400  # Aynı kanala en az 1.5 saat arayla atar
 
-# Tüm aktif Gemini modelleri (birinde 404/kota olursa otomatik sonrakine geçer)
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3-flash-preview",
@@ -37,6 +36,11 @@ GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.0-flash"
 ]
+
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Referer": "https://pixabay.com/"
+}
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -83,15 +87,13 @@ def extract_image_from_entry(entry):
 
 def fetch_all_sources(lang="EN"):
     items = []
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
-    # 1. Google Trends Canlı RSS
     geos = ["US", "GB"] if lang == "EN" else ["TR"]
     for geo in geos:
         try:
-            req = urllib.request.Request(f"https://trends.google.com/trending/rss?geo={geo}", headers=headers)
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                root = ET.fromstring(resp.read())
+            r = requests.get(f"https://trends.google.com/trending/rss?geo={geo}", headers=BROWSER_HEADERS, timeout=12)
+            if r.status_code == 200:
+                root = ET.fromstring(r.content)
                 for item in root.findall(".//item")[:10]:
                     t = item.find("title")
                     img = ""
@@ -107,7 +109,6 @@ def fetch_all_sources(lang="EN"):
         except Exception:
             pass
 
-    # 2. Reddit Sıcak Başlıklar
     if lang == "EN":
         subs = ["gaming", "Games", "technology", "worldnews", "news", "science", "movies", "pcgaming", "PS5", "GTA6", "formula1"]
     else:
@@ -116,7 +117,7 @@ def fetch_all_sources(lang="EN"):
     for sub in subs:
         try:
             url = f"https://www.reddit.com/r/{sub}/hot.json?limit=6"
-            r = requests.get(url, headers={"User-Agent": "BreakingNewsHunter/4.0"}, timeout=8)
+            r = requests.get(url, headers={"User-Agent": "BreakingNewsHunter/4.1"}, timeout=8)
             if r.status_code == 200:
                 for p in r.json().get("data", {}).get("children", []):
                     d = p.get("data", {})
@@ -133,7 +134,6 @@ def fetch_all_sources(lang="EN"):
         except Exception:
             pass
 
-    # 3. Oyun, Teknoloji ve Genel Haber RSS Akışları
     rss_feeds = [
         ("IGN", "https://feeds.ign.com/ign/all"),
         ("TheVerge", "https://www.theverge.com/rss/index.xml"),
@@ -148,9 +148,9 @@ def fetch_all_sources(lang="EN"):
 
     for src_name, feed_url in rss_feeds:
         try:
-            req = urllib.request.Request(feed_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                root = ET.fromstring(resp.read())
+            r = requests.get(feed_url, headers=BROWSER_HEADERS, timeout=10)
+            if r.status_code == 200:
+                root = ET.fromstring(r.content)
                 entries = root.findall(".//item")[:5] + root.findall(".//{http://www.w3.org/2005/Atom}entry")[:5]
                 for entry in entries:
                     t = entry.find("title")
@@ -173,7 +173,7 @@ def fetch_all_sources(lang="EN"):
     return selected
 
 # ==========================================
-# 3. GEMINI EDİTÖR FİLTRESİ
+# 3. GEMINI EDİTÖR FİLTRESİ + TAM SEO PAKETİ
 # ==========================================
 def evaluate_and_write_script(feed_items, history_list, lang="EN"):
     past = "\n".join(history_list[-25:]) if history_list else "None"
@@ -192,19 +192,22 @@ ALREADY PUBLISHED TOPICS (NEVER REPEAT):
 TASK:
 1. Scan the live feed for a genuinely shocking, viral-worthy breaking story (major game leak/announcement, crazy tech breakthrough, massive internet drama, bizarre world event, sports shock).
 2. If ALL items are boring or already covered, set "publish": false.
-3. If you find an 8/10 or higher banger story, set "publish": true, return its exact "selected_id", and write a fast-paced 25-30 second Shorts script (65-80 words).
+3. If you find an 8/10 or higher banger story, set "publish": true, return its exact "selected_id", and write a fast-paced 25-30 second Shorts script (65-80 words) plus complete YouTube SEO metadata.
 
-SCRIPT RULES:
+SCRIPT & SEO RULES:
 - First sentence MUST be an explosive 1-sentence hook that stops scrolling immediately.
-- Short, punchy, conversational sentences.
-- End with a polarizing question to spark comments.
+- Short, punchy, conversational sentences. End with a polarizing question to spark comments.
 - No emojis, hashtags, or brackets in "script".
+- "keywords" must be 4 simple English visual search queries for Pixabay stock videos.
+- "youtube_tags" must be 12 relevant high-traffic YouTube SEO tags (strings without #).
 - Output ONLY valid JSON:
 {{
   "publish": true,
   "selected_id": 0,
   "topic_id": "short keyword summary",
   "title": "Viral title under 55 chars without colons #shorts #news #viral",
+  "description": "Engaging 2-sentence YouTube description with relevant hashtags at the end.",
+  "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "tag9", "tag10", "shorts", "breaking news"],
   "script": "Spoken English narration only.",
   "keywords": ["stock video query 1", "stock video query 2", "stock video query 3", "stock video query 4"]
 }}
@@ -222,20 +225,22 @@ DAHA ÖNCE YAYINLANAN KONULAR (ASLA TEKRAR ETME):
 GÖREVİN:
 1. Akıştaki haberleri tara; gerçekten şok edici, büyük bir oyun sızıntısı/duyurusu, çılgın bir teknoloji gelişmesi, viral bir olay veya herkesin konuşacağı sıcak bir gelişme var mı bak.
 2. Eğer listedeki her şey sıradan veya yukarıda zaten işlenmişse "publish": false döndür.
-3. Eğer 10 üzerinden en az 8 puanlık bomba bir haber yakaladıysan "publish": true yap, seçtiğin haberin "selected_id" numarasını yaz ve 25-30 saniyelik (60-75 kelimelik) akıcı bir Türkçe Shorts metni oluştur.
+3. Eğer 10 üzerinden en az 8 puanlık bomba bir haber yakaladıysan "publish": true yap, seçtiğin haberin "selected_id" numarasını yaz ve 25-30 saniyelik (60-75 kelimelik) akıcı bir Türkçe Shorts metni ile eksiksiz YouTube SEO verisi oluştur.
 
-METİN KURALLARI:
+METİN VE SEO KURALLARI:
 - İlk cümle izleyicinin kaydırmasını anında durduracak sert bir kanca (hook) olsun.
-- Kısa, vurucu, gerçek bir insan anlatıyormuş gibi doğal ve tempolu cümleler kur.
-- Son cümlede tartışma/yorum başlatacak net bir soru sor.
+- Kısa, vurucu, gerçek bir insan anlatıyormuş gibi doğal ve tempolu cümleler kur. Son cümlede yorum başlatacak net bir soru sor.
 - "script" içinde emoji, hashtag veya parantez olmasın.
-- "keywords" alanı stok video araması için 4 basit İNGİLİZCE kelime olsun.
+- "keywords" alanı Pixabay stok video araması için 4 basit İNGİLİZCE kelime olsun.
+- "youtube_tags" alanı YouTube aramaları için 12 adet Türkçe/İngilizce yüksek hacimli SEO etiketi olsun (# işareti olmadan).
 - SADECE geçerli JSON döndür:
 {{
   "publish": true,
   "selected_id": 0,
   "topic_id": "haberin kisa ozeti",
   "title": "İki nokta kullanmadan 55 karakter altı vurucu Türkçe başlık #shorts #haber #gündem",
+  "description": "Konuyu özetleyen dikkat çekici 2 cümlelik Türkçe YouTube açıklaması ve sonunda ilgili hashtagler.",
+  "youtube_tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5", "etiket6", "etiket7", "etiket8", "son dakika", "gündem", "haber", "shorts"],
   "script": "Sadece seslendirilecek Türkçe metin.",
   "keywords": ["english query 1", "english query 2", "english query 3", "english query 4"]
 }}
@@ -249,7 +254,7 @@ METİN KURALLARI:
     return data
 
 # ==========================================
-# 4. NEURAL SES + KELİME KELİME PARLAYAN ALTYAZI
+# 4. NEURAL SES (RETRY + YEDEK SES) + PARLAYAN ALTYAZI
 # ==========================================
 def format_ass_time(seconds):
     h = int(seconds // 3600)
@@ -262,24 +267,42 @@ def tr_upper(text):
     return text.replace("i", "İ").replace("ı", "I").upper()
 
 async def generate_voice_and_ass(text, lang="EN", audio_path="voice.mp3", ass_path="subs.ass"):
-    voice_name = "en-US-AndrewNeural" if lang == "EN" else "tr-TR-AhmetNeural"
+    voices = ["en-US-AndrewNeural", "en-US-BrianNeural", "en-US-GuyNeural"] if lang == "EN" else ["tr-TR-AhmetNeural", "tr-TR-EmelNeural"]
     banner_text = "BREAKING NEWS" if lang == "EN" else "SON DAKİKA"
 
-    communicate = edge_tts.Communicate(text, voice_name, rate="+7%")
     word_timings = []
+    success = False
+    last_err = None
 
-    with open(audio_path, "wb") as f:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_sec = chunk["offset"] / 10_000_000
-                dur_sec = chunk["duration"] / 10_000_000
-                word_timings.append({
-                    "word": chunk["text"],
-                    "start": start_sec,
-                    "end": start_sec + dur_sec
-                })
+    for attempt in range(4):
+        voice_name = voices[attempt % len(voices)]
+        try:
+            communicate = edge_tts.Communicate(text, voice_name, rate="+7%")
+            temp_timings = []
+            with open(audio_path, "wb") as f:
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        f.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        start_sec = chunk["offset"] / 10_000_000
+                        dur_sec = chunk["duration"] / 10_000_000
+                        temp_timings.append({
+                            "word": chunk["text"],
+                            "start": start_sec,
+                            "end": start_sec + dur_sec
+                        })
+            if os.path.exists(audio_path) and os.path.getsize(audio_path) > 2000:
+                word_timings = temp_timings
+                success = True
+                print(f"[{lang}] Ses uretildi ({voice_name})")
+                break
+        except Exception as e:
+            last_err = e
+            print(f"[{lang}] TTS deneme {attempt+1} ({voice_name}) hatasi: {e}")
+            await asyncio.sleep(2 + attempt * 2)
+
+    if not success:
+        raise RuntimeError(f"Ses uretilemedi: {last_err}")
 
     total_end = (word_timings[-1]["end"] + 0.5) if word_timings else 30.0
 
@@ -325,7 +348,7 @@ Dialogue: 1,0:00:00.00,{format_ass_time(total_end)},Banner,,0,0,0,,  {banner_tex
         f.write(ass_header + "\n".join(lines))
 
 # ==========================================
-# 5. ORİJİNAL HABER MANŞET KARTI + KLİP KURGUSU
+# 5. ORİJİNAL HABER MANŞET KARTI + KLİP İNDİRME (403 FIX)
 # ==========================================
 def create_headline_card_clip(image_url, prefix="en", duration=4.2):
     if not image_url:
@@ -333,12 +356,11 @@ def create_headline_card_clip(image_url, prefix="en", duration=4.2):
     img_path = f"{prefix}_headline_raw.jpg"
     out_clip = f"{prefix}_headline_card.mp4"
     try:
-        req = urllib.request.Request(image_url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp, open(img_path, "wb") as f:
-            f.write(resp.read())
-
-        if os.path.getsize(img_path) < 3000:
+        r = requests.get(image_url, headers=BROWSER_HEADERS, timeout=10)
+        if r.status_code != 200 or len(r.content) < 3000:
             return None
+        with open(img_path, "wb") as f:
+            f.write(r.content)
 
         cmd = [
             "ffmpeg", "-y", "-loop", "1", "-i", img_path,
@@ -356,22 +378,27 @@ def create_headline_card_clip(image_url, prefix="en", duration=4.2):
 
 def download_clips(keywords, prefix="en"):
     clip_files = []
-    for i, kw in enumerate(keywords[:4]):
+    search_list = list(keywords[:4]) + ["technology digital", "world news breaking"]
+
+    for i, kw in enumerate(search_list):
+        if len(clip_files) >= 4:
+            break
         try:
-            url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q={requests.utils.quote(kw)}&per_page=5"
-            r = requests.get(url, timeout=15).json()
+            url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q={requests.utils.quote(kw)}&per_page=6"
+            r = requests.get(url, headers=BROWSER_HEADERS, timeout=15).json()
             hits = r.get("hits", [])
-            if not hits:
-                url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q=digital+news+network&per_page=5"
-                hits = requests.get(url, timeout=15).json().get("hits", [])
             if hits:
                 vid = random.choice(hits)
                 vid_url = vid["videos"]["medium"]["url"]
-                fname = f"{prefix}_clip_{i}.mp4"
-                urllib.request.urlretrieve(vid_url, fname)
-                clip_files.append(fname)
+                vid_resp = requests.get(vid_url, headers=BROWSER_HEADERS, timeout=25)
+                if vid_resp.status_code == 200 and len(vid_resp.content) > 50000:
+                    fname = f"{prefix}_clip_{len(clip_files)}.mp4"
+                    with open(fname, "wb") as f:
+                        f.write(vid_resp.content)
+                    clip_files.append(fname)
+                    print(f"[{prefix.upper()}] Klip indirildi ({kw})")
         except Exception as e:
-            print("Klip indirme hatasi:", e)
+            print(f"Klip indirme hatasi ({kw}):", e)
     return clip_files
 
 def build_video(clip_files, audio_path, ass_path, output_path, headline_clip=None, prefix="en"):
@@ -420,9 +447,9 @@ def build_video(clip_files, audio_path, ass_path, output_path, headline_clip=Non
     subprocess.run(final_cmd, check=True)
 
 # ==========================================
-# 6. YOUTUBE YÜKLEME
+# 6. YOUTUBE YÜKLEME (TAM BAŞLIK + AÇIKLAMA + SEO ETİKETLERİ)
 # ==========================================
-def upload_to_youtube(video_path, title, script_text, refresh_token, lang="EN"):
+def upload_to_youtube(video_path, decision, refresh_token, lang="EN"):
     creds = Credentials(
         token=None,
         refresh_token=refresh_token,
@@ -432,14 +459,26 @@ def upload_to_youtube(video_path, title, script_text, refresh_token, lang="EN"):
     )
     youtube = build("youtube", "v3", credentials=creds)
 
-    tags = ["shorts", "news", "trending", "viral", "gaming", "tech"] if lang == "EN" else ["shorts", "haber", "gündem", "son dakika", "oyun", "teknoloji"]
-    extra_tags = "#shorts #news #trending #viral" if lang == "EN" else "#shorts #haber #gündem #sondakika"
+    title = decision["title"]
+    desc = decision.get("description", decision["script"])
+    tags = decision.get("youtube_tags", [])
+    if not tags:
+        tags = ["shorts", "news", "trending", "viral", "gaming", "tech"] if lang == "EN" else ["shorts", "haber", "gündem", "son dakika", "oyun", "teknoloji"]
+
+    # YouTube etiket sınırını (500 karakter) aşmamak için temizle
+    clean_tags = []
+    total_len = 0
+    for t in tags:
+        t_clean = str(t).replace("#", "").strip()
+        if t_clean and total_len + len(t_clean) < 450:
+            clean_tags.append(t_clean)
+            total_len += len(t_clean)
 
     body = {
         "snippet": {
             "title": title,
-            "description": f"{script_text}\n\n{extra_tags}",
-            "tags": tags,
+            "description": f"{desc}\n\n{decision['script']}",
+            "tags": clean_tags,
             "categoryId": "25"
         },
         "status": {
@@ -489,7 +528,7 @@ def patrol_channel(lang, refresh_token, state, force_run=False):
         return
 
     build_video(clips, audio_file, ass_file, out_video, headline_clip=headline_clip, prefix=prefix)
-    upload_to_youtube(out_video, decision["title"], decision["script"], refresh_token, lang=lang)
+    upload_to_youtube(out_video, decision, refresh_token, lang=lang)
 
     state["history"].append(f"{decision.get('topic_id')} - {decision.get('title')}")
     state[last_key] = time.time()
