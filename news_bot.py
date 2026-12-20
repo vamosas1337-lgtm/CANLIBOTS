@@ -17,7 +17,6 @@ from googleapiclient.http import MediaFileUpload
 # 1. API ANAHTARLARI VE AYARLAR
 # ==========================================
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY")
 YT_CLIENT_ID = os.environ.get("YT_CLIENT_ID")
 YT_CLIENT_SECRET = os.environ.get("YT_CLIENT_SECRET")
 
@@ -36,7 +35,8 @@ GEMINI_MODELS = [
 ]
 
 BROWSER_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9,tr;q=0.8"
 }
 
 def load_state():
@@ -71,12 +71,12 @@ def generate_with_fallback(prompt):
     raise RuntimeError(f"Hicbir Gemini modeli yanit vermedi. Son hata: {last_err}")
 
 # ==========================================
-# 2. CANLI HABER RADARI (GOOGLE NEWS + RSS + REDDIT)
+# 2. CANLI HABER RADARI
 # ==========================================
 def clean_html(text):
     if not text:
         return ""
-    return re.sub(r"<[^>]+>", "", text).strip()[:300]
+    return re.sub(r"<[^>]+>", "", text).strip()[:320]
 
 def extract_image_from_entry(entry):
     for elem in entry.iter():
@@ -85,24 +85,6 @@ def extract_image_from_entry(entry):
             url = elem.attrib.get("url", "")
             if any(ext in url.lower() for ext in [".jpg", ".jpeg", ".png", ".webp"]) or "image" in elem.attrib.get("type", ""):
                 return url
-    return ""
-
-def scrape_og_image(article_url):
-    """Haber linkinin içine girip yüksek çözünürlüklü kapak görselini (og:image) çeker."""
-    if not article_url:
-        return ""
-    try:
-        r = requests.get(article_url, headers=BROWSER_HEADERS, timeout=8, allow_redirects=True)
-        if r.status_code == 200:
-            m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.IGNORECASE)
-            if not m:
-                m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', r.text, re.IGNORECASE)
-            if m:
-                img_url = m.group(1).replace("&amp;", "&")
-                if img_url.startswith("http") and "google.com" not in img_url and "gstatic" not in img_url:
-                    return img_url
-    except Exception:
-        pass
     return ""
 
 def fetch_all_sources(lang="EN"):
@@ -159,7 +141,7 @@ def fetch_all_sources(lang="EN"):
     for sub in subs:
         try:
             url = f"https://www.reddit.com/r/{sub}/hot.json?limit=5"
-            r = requests.get(url, headers={"User-Agent": "BreakingNewsHunter/6.0"}, timeout=8)
+            r = requests.get(url, headers={"User-Agent": "BreakingNewsHunter/7.0"}, timeout=8)
             if r.status_code == 200:
                 for p in r.json().get("data", {}).get("children", []):
                     d = p.get("data", {})
@@ -185,7 +167,7 @@ def fetch_all_sources(lang="EN"):
     return selected
 
 # ==========================================
-# 3. GEMINI VİRAL HABER SEÇİCİ (SIKICI HABER YASAK)
+# 3. GEMINI VİRAL HABER SEÇİCİ
 # ==========================================
 def evaluate_and_write_script(feed_items, history_list, lang="EN"):
     past = "\n".join(history_list[-25:]) if history_list else "None"
@@ -204,12 +186,12 @@ LIVE FEED:
 ALREADY PUBLISHED (NEVER REPEAT):
 {past}
 
-STRICT SELECTION & SCRIPT RULES:
+STRICT RULES:
 1. BORING TOPICS ARE STRICTLY BANNED: Never pick routine politics, diplomatic meetings, stock market fluctuations, local crime, or mundane corporate earnings.
-2. Pick the SINGLE most fascinating, real, verified story from the feed (e.g., new AI capability, major game release/leak, crazy scientific discovery, Apple/Nvidia/SpaceX news, viral tech event). If ALL items are boring, set "publish": false.
+2. Pick the SINGLE most fascinating, real, verified story from the feed. If ALL items are boring, set "publish": false.
 3. NEVER fabricate or exaggerate facts. Stick 100% to the real facts in the item.
 4. Write a punchy 22-27 second Shorts script (55-70 words). Start with a gripping hook, explain the cool part fast, end with a sharp question.
-5. "visual_queries": Provide 3 specific English search terms to find REAL photos/videos of the exact subject (e.g. ["PlayStation 5 Pro console", "Sony gaming", "video game controller"] or ["SpaceX Starship launch", "rocket engine", "Mars planet"]).
+5. "image_queries": Provide 4 exact, specific search queries to find REAL news photos, product shots, or gameplay screenshots of this exact news story (e.g. ["NVIDIA RTX 5090 graphics card", "Jensen Huang NVIDIA keynote", "RTX 5090 benchmark", "NVIDIA GPU"]).
 6. Output ONLY valid JSON:
 {{
   "publish": true,
@@ -219,7 +201,7 @@ STRICT SELECTION & SCRIPT RULES:
   "description": "Engaging 2-sentence description with hashtags.",
   "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "shorts", "news"],
   "script": "Spoken English narration only.",
-  "visual_queries": ["specific subject 1", "specific subject 2", "specific subject 3"]
+  "image_queries": ["exact query 1", "exact query 2", "exact query 3", "exact query 4"]
 }}
 """
     else:
@@ -232,12 +214,12 @@ CANLI HABER AKIŞI:
 DAHA ÖNCE YAYINLANANLAR (ASLA TEKRAR ETME):
 {past}
 
-KESİN SEÇİM VE METİN KURALLARI:
-1. SIKICI HABERLER KESİNLİKLE YASAK: Siyasetçi açıklamaları, bakan görüşmeleri, borsa/döviz yorumları, sıradan adliye haberleri veya sıkıcı şirket bilançolarını ASLA seçme.
-2. Listeden izleyiciyi gerçekten şaşırtacak, merak uyandıracak GERÇEK ve DOĞRULANMIŞ tek bir haberi seç (örneğin yeni yapay zeka özelliği, büyük oyun duyurusu/gelişmesi, uzay/bilim keşfi, Apple/Nvidia/SpaceX haberi, ilginç teknolojik icat). Eğer listedekilerin hepsi sıkıcıysa "publish": false döndür.
+KESİN KURALLAR:
+1. SIKICI HABERLER KESİNLİKLE YASAK: Siyasetçi açıklamaları, bakan görüşmeleri, borsa/döviz yorumları, sıradan adliye haberleri veya şirket bilançolarını ASLA seçme.
+2. Listeden izleyiciyi gerçekten şaşırtacak, merak uyandıracak GERÇEK ve DOĞRULANMIŞ tek bir haberi seç. Eğer listedekilerin hepsi sıkıcıysa "publish": false döndür.
 3. ASLA yalan bilgi uydurma veya abartma. Sadece haberdeki gerçek bilgiyi anlat.
 4. 22-27 saniyelik (55-68 kelimelik) çok akıcı, temposu yüksek bir Türkçe metin yaz. İlk cümle merak uyandırsın, son cümle yorum sordursun.
-5. "visual_queries": Haberin tam olarak konusunu yansıtan gerçek fotoğraf/video bulmak için 3 adet spesifik İNGİLİZCE arama terimi yaz (örneğin ["Artificial intelligence robot", "futuristic computer chip", "data center"] veya ["GTA 6 Rockstar Games", "gaming setup", "PlayStation controller"]).
+5. "image_queries": Bu haberle ilgili GERÇEK haber fotoğrafları, ürün görselleri veya oyun ekran görüntüleri bulmak için 4 adet net arama terimi yaz (örneğin ["OpenAI GPT-5", "Sam Altman OpenAI", "ChatGPT interface", "OpenAI logo"]).
 6. SADECE geçerli JSON döndür:
 {{
   "publish": true,
@@ -247,7 +229,7 @@ KESİN SEÇİM VE METİN KURALLARI:
   "description": "Haberi özetleyen dikkat çekici 2 cümlelik Türkçe açıklama ve hashtagler.",
   "youtube_tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5", "etiket6", "teknoloji", "gündem", "haber", "shorts"],
   "script": "Sadece seslendirilecek Türkçe metin.",
-  "visual_queries": ["specific subject 1", "specific subject 2", "specific subject 3"]
+  "image_queries": ["exact query 1", "exact query 2", "exact query 3", "exact query 4"]
 }}
 """
 
@@ -352,51 +334,89 @@ Dialogue: 1,0:00:00.00,{format_ass_time(total_end)},Banner,,0,0,0,,  {banner_tex
         f.write(ass_header + "\n".join(lines))
 
 # ==========================================
-# 5. KONUYA ÖZEL GERÇEK GÖRSELLER + HAREKETLİ KURGU
+# 5. SIFIR PIXABAY — GERÇEK HABER FOTOĞRAFI MOTORU
 # ==========================================
-def fetch_wikimedia_images(queries, limit=4):
-    """Konuyla birebir ilgili gerçek yüksek çözünürlüklü fotoğraflar çeker."""
+def scrape_article_images(article_url):
+    """Haber sayfasının içindeki kapak ve haber fotoğraflarını kazır."""
+    found = []
+    if not article_url:
+        return found
+    try:
+        r = requests.get(article_url, headers=BROWSER_HEADERS, timeout=10, allow_redirects=True)
+        if r.status_code == 200:
+            # 1. og:image
+            for m in re.finditer(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.IGNORECASE):
+                u = m.group(1).replace("&amp;", "&")
+                if u.startswith("http") and "google.com" not in u and "gstatic" not in u:
+                    found.append(u)
+            # 2. Sayfa içindeki büyük haber görselleri
+            for m in re.finditer(r'<img[^>]+src=["\'](https?://[^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', r.text, re.IGNORECASE):
+                u = m.group(1).replace("&amp;", "&")
+                if not any(bad in u.lower() for bad in ["logo", "icon", "avatar", "sprite", "ads", "banner", "1x1", "pixel"]):
+                    if u not in found:
+                        found.append(u)
+    except Exception:
+        pass
+    return found[:4]
+
+def search_bing_news_images(queries, limit=6):
+    """Bing Görsel Arama üzerinden haberle birebir ilgili gerçek fotoğrafları çeker."""
     urls = []
     for q in queries:
         if len(urls) >= limit:
             break
         try:
-            api_url = (
-                "https://commons.wikimedia.org/w/api.php"
-                f"?action=query&generator=search&gsrsearch=filetype:bitmap+{requests.utils.quote(q)}"
-                "&gsrnamespace=6&gsrlimit=5&prop=imageinfo&iiprop=url&iiurlwidth=1280&format=json"
-            )
-            r = requests.get(api_url, headers=BROWSER_HEADERS, timeout=10).json()
-            pages = r.get("query", {}).get("pages", {})
-            for p in pages.values():
-                info = p.get("imageinfo", [{}])[0]
-                img_u = info.get("thumburl") or info.get("url", "")
-                if img_u and any(ext in img_u.lower() for ext in [".jpg", ".jpeg", ".png"]):
-                    urls.append(img_u)
-                    break
+            search_url = f"https://www.bing.com/images/search?q={requests.utils.quote(q)}&qft=+filterui:imagesize-large&form=IRFLTR"
+            r = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
+            if r.status_code == 200:
+                matches = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', r.text)
+                for m_url in matches[:4]:
+                    if not any(bad in m_url.lower() for bad in ["tiktok", "instagram", "facebook", "svg", "gif"]):
+                        if m_url not in urls:
+                            urls.append(m_url)
+                            if len(urls) >= limit:
+                                break
         except Exception:
             pass
     return urls
 
-def make_animated_photo_clip(img_url, out_clip, duration=4.5, zoom_in=True):
-    """Fotoğrafı bulanık arka plan + çerçeveli ön plan + canlı zoom hareketiyle videoya çevirir."""
+def search_youtube_thumbnails(query, limit=3):
+    """Konuyla ilgili YouTube videolarının HD kapak fotoğraflarını yedek olarak çeker."""
+    urls = []
+    try:
+        r = requests.get(f"https://www.youtube.com/results?search_query={requests.utils.quote(query)}", headers=BROWSER_HEADERS, timeout=10)
+        if r.status_code == 200:
+            vids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', r.text)
+            seen = set()
+            for vid in vids:
+                if vid not in seen:
+                    seen.add(vid)
+                    urls.append(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
+                    if len(urls) >= limit:
+                        break
+    except Exception:
+        pass
+    return urls
+
+def make_animated_photo_clip(img_url, out_clip, duration=3.8, zoom_in=True):
+    """Gerçek haber fotoğrafını bulanık arka plan + çerçeveli HD ön plan + dinamik zoom ile videoya dönüştürür."""
     raw_img = out_clip + "_raw.jpg"
     try:
-        r = requests.get(img_url, headers=BROWSER_HEADERS, timeout=12)
-        if r.status_code != 200 or len(r.content) < 4000:
+        r = requests.get(img_url, headers=BROWSER_HEADERS, timeout=10)
+        if r.status_code != 200 or len(r.content) < 5000:
             return False
         with open(raw_img, "wb") as f:
             f.write(r.content)
 
         frames = int(duration * 30)
-        zoom_expr = f"1+0.12*(on/{frames})" if zoom_in else f"1.12-0.12*(on/{frames})"
+        zoom_expr = f"1+0.14*(on/{frames})" if zoom_in else f"1.14-0.14*(on/{frames})"
 
         cmd = [
             "ffmpeg", "-y", "-loop", "1", "-i", raw_img,
             "-t", f"{duration:.2f}",
             "-filter_complex",
             f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=28:6,eq=brightness=-0.22[bg];"
-            f"[0:v]scale=1400:-2,zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=960x640:fps=30,pad=iw+12:ih+12:6:6:white@0.85[fg];"
+            f"[0:v]scale=1400:-2,zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=980x660:fps=30,pad=iw+12:ih+12:6:6:white@0.9[fg];"
             f"[bg][fg]overlay=(W-w)/2:(H-h)/2-150",
             "-r", "30", "-an", "-c:v", "libx264", "-preset", "fast", out_clip
         ]
@@ -405,70 +425,50 @@ def make_animated_photo_clip(img_url, out_clip, duration=4.5, zoom_in=True):
     except Exception:
         return False
 
-def download_pixabay_clips(keywords, prefix="en", max_clips=3):
-    clip_files = []
-    for kw in keywords[:4]:
-        if len(clip_files) >= max_clips:
+def build_visual_timeline(article_item, image_queries, total_dur, prefix="en"):
+    candidate_urls = []
+
+    # 1. RSS içindeki orijinal görsel
+    if article_item.get("image"):
+        candidate_urls.append(article_item["image"])
+
+    # 2. Haberin kendi web sayfasındaki gerçek görseller
+    for u in scrape_article_images(article_item.get("link", "")):
+        if u not in candidate_urls:
+            candidate_urls.append(u)
+
+    # 3. Bing Görsel Arama ile konuya özel gerçek haber fotoğrafları
+    for u in search_bing_news_images(image_queries, limit=6):
+        if u not in candidate_urls:
+            candidate_urls.append(u)
+
+    # 4. Yedek: Konuyla ilgili YouTube HD kapak görselleri
+    if len(candidate_urls) < 4 and image_queries:
+        for u in search_youtube_thumbnails(image_queries[0], limit=3):
+            if u not in candidate_urls:
+                candidate_urls.append(u)
+
+    print(f"[{prefix.upper()}] Toplam {len(candidate_urls)} gercek haber gorseli bulundu.")
+
+    valid_clips = []
+    seg_dur = 3.8
+    for idx, url in enumerate(candidate_urls):
+        if len(valid_clips) >= 6:
             break
-        try:
-            url = f"https://pixabay.com/api/videos/?key={PIXABAY_API_KEY}&q={requests.utils.quote(kw)}&per_page=5"
-            r = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://pixabay.com/"}, timeout=15).json()
-            hits = r.get("hits", [])
-            if hits:
-                vid = random.choice(hits[:3])
-                vid_url = vid["videos"]["medium"]["url"]
-                vid_resp = requests.get(vid_url, headers={**BROWSER_HEADERS, "Referer": "https://pixabay.com/"}, timeout=25)
-                if vid_resp.status_code == 200 and len(vid_resp.content) > 50000:
-                    fname = f"{prefix}_px_{len(clip_files)}.mp4"
-                    with open(fname, "wb") as f:
-                        f.write(vid_resp.content)
-                    clip_files.append(fname)
-        except Exception:
-            pass
-    return clip_files
+        out_c = f"{prefix}_real_{idx}.mp4"
+        if make_animated_photo_clip(url, out_c, duration=seg_dur, zoom_in=(idx % 2 == 0)):
+            valid_clips.append(out_c)
+            print(f"[{prefix.upper()}] Gercek gorsel klipi hazirlandi ({len(valid_clips)})")
 
-def build_visual_timeline(article_item, visual_queries, total_dur, prefix="en"):
-    """Haberin kendi HD kapağı + konuya özel gerçek fotoğraflar + konuyla ilgili klipleri harmanlar."""
-    timeline_clips = []
-
-    # 1. Haberin orijinal görseli (RSS'te yoksa linkten kazı)
-    hero_img = article_item.get("image") or scrape_og_image(article_item.get("link", ""))
-    if hero_img:
-        c0 = f"{prefix}_seg_0.mp4"
-        if make_animated_photo_clip(hero_img, c0, duration=5.0, zoom_in=True):
-            timeline_clips.append(c0)
-            print(f"[{prefix.upper()}] Haberin orijinal HD gorseli eklendi.")
-
-    # 2. Konuya özel gerçek fotoğraflar (Wikimedia)
-    wiki_imgs = fetch_wikimedia_images(visual_queries, limit=3)
-    for idx, w_url in enumerate(wiki_imgs):
-        c_w = f"{prefix}_seg_w_{idx}.mp4"
-        if make_animated_photo_clip(w_url, c_w, duration=4.5, zoom_in=(idx % 2 == 0)):
-            timeline_clips.append(c_w)
-
-    # 3. Konuya özel Pixabay klipleriyle destekle
-    px_raw = download_pixabay_clips(visual_queries, prefix=prefix, max_clips=3)
-    for idx, px_file in enumerate(px_raw):
-        c_p = f"{prefix}_seg_p_{idx}.mp4"
-        cmd = [
-            "ffmpeg", "-y", "-stream_loop", "-1", "-i", px_file,
-            "-t", "4.5",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.06:contrast=1.15",
-            "-r", "30", "-an", "-c:v", "libx264", "-preset", "fast", c_p
-        ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        timeline_clips.append(c_p)
-
-    # Süre yetmezse mevcut klipleri döngüye sok
-    if not timeline_clips:
+    if not valid_clips:
         return []
 
     final_seq = []
     acc = 0.0
     i = 0
     while acc < total_dur + 1.0:
-        final_seq.append(timeline_clips[i % len(timeline_clips)])
-        acc += 4.5
+        final_seq.append(valid_clips[i % len(valid_clips)])
+        acc += seg_dur
         i += 1
     return final_seq
 
@@ -570,8 +570,8 @@ def patrol_channel(lang, refresh_token, state, force_run=False):
     ]).decode().strip()
     total_dur = float(probe) + 0.4
 
-    visual_queries = decision.get("visual_queries", ["technology innovation", "breaking news"])
-    seq_clips = build_visual_timeline(matched_item, visual_queries, total_dur, prefix=prefix)
+    image_queries = decision.get("image_queries", [decision.get("topic_id", "breaking news")])
+    seq_clips = build_visual_timeline(matched_item, image_queries, total_dur, prefix=prefix)
     if not seq_clips:
         print(f"[{lang}] Gorsel bulunamadi, atlaniyor.")
         return
