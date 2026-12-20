@@ -28,6 +28,16 @@ YT_REFRESH_TOKEN_TR = os.environ.get("YT_REFRESH_TOKEN_TR")
 STATE_FILE = "radar_state.json"
 COOLDOWN_SECONDS = 5400  # Aynı kanala en az 1.5 saat arayla atar
 
+# Tüm aktif Gemini modelleri (birinde 404/kota olursa otomatik sonrakine geçer)
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3-pro-preview",
+    "gemini-2.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash"
+]
+
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
@@ -41,6 +51,23 @@ def save_state(state):
     state["history"] = state.get("history", [])[-150:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
+
+def generate_with_fallback(prompt):
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    last_err = None
+    for model_name in GEMINI_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt
+            )
+            if response and response.text:
+                print(f"Kullanilan Gemini modeli: {model_name}")
+                return response.text
+        except Exception as e:
+            last_err = e
+            print(f"Model atlandi ({model_name}): {e}")
+    raise RuntimeError(f"Hicbir Gemini modeli yanit vermedi. Son hata: {last_err}")
 
 # ==========================================
 # 2. DEV HABER RADARI (GÖRSEL URL'LERİYLE BİRLİKTE)
@@ -149,9 +176,7 @@ def fetch_all_sources(lang="EN"):
 # 3. GEMINI EDİTÖR FİLTRESİ
 # ==========================================
 def evaluate_and_write_script(feed_items, history_list, lang="EN"):
-    client = genai.Client(api_key=GEMINI_API_KEY)
     past = "\n".join(history_list[-25:]) if history_list else "None"
-
     feed_lines = "\n".join([f"ID:{it['id']} | [{it['source']}] {it['title']}" for it in feed_items])
 
     if lang == "EN":
@@ -216,11 +241,7 @@ METİN KURALLARI:
 }}
 """
 
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt
-    )
-    raw = response.text.strip()
+    raw = generate_with_fallback(prompt).strip()
     raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
     data = json.loads(raw)
     if data.get("title"):
