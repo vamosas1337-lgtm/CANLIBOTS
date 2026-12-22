@@ -1,5 +1,6 @@
 import os
 import re
+import io
 import json
 import time
 import random
@@ -8,6 +9,8 @@ import xml.etree.ElementTree as ET
 import subprocess
 import requests
 import edge_tts
+from PIL import Image
+from ddgs import DDGS
 from google import genai
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
@@ -24,7 +27,7 @@ YT_REFRESH_TOKEN_EN = os.environ.get("YT_REFRESH_TOKEN_EN")
 YT_REFRESH_TOKEN_TR = os.environ.get("YT_REFRESH_TOKEN_TR")
 
 STATE_FILE = "radar_state.json"
-COOLDOWN_SECONDS = 5400  # 1.5 saat
+COOLDOWN_SECONDS = 32400  # 9 saat (Günde maksimum 2-3 video, spam frenini engeller)
 
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
@@ -35,21 +38,26 @@ GEMINI_MODELS = [
 ]
 
 BROWSER_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Accept-Language": "en-US,en;q=0.9,tr;q=0.8"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 }
 
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                data.setdefault("history", [])
+                data.setdefault("used_images", [])
+                data.setdefault("last_post_en", 0)
+                data.setdefault("last_post_tr", 0)
+                return data
         except Exception:
             pass
-    return {"history": [], "last_post_en": 0, "last_post_tr": 0}
+    return {"history": [], "used_images": [], "last_post_en": 0, "last_post_tr": 0}
 
 def save_state(state):
-    state["history"] = state.get("history", [])[-150:]
+    state["history"] = state.get("history", [])[-200:]
+    state["used_images"] = state.get("used_images", [])[-600:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
@@ -71,12 +79,12 @@ def generate_with_fallback(prompt):
     raise RuntimeError(f"Hicbir Gemini modeli yanit vermedi. Son hata: {last_err}")
 
 # ==========================================
-# 2. CANLI HABER RADARI
+# 2. SEÇİLMİŞ TEKNOLOJİ, OYUN & BİLİM RADARI
 # ==========================================
 def clean_html(text):
     if not text:
         return ""
-    return re.sub(r"<[^>]+>", "", text).strip()[:320]
+    return re.sub(r"<[^>]+>", "", text).strip()[:400]
 
 def extract_image_from_entry(entry):
     for elem in entry.iter():
@@ -91,16 +99,17 @@ def fetch_all_sources(lang="EN"):
     items = []
 
     rss_feeds = [
-        ("Google News US", "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en"),
-        ("Google News Tech", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-US&gl=US&ceid=US:en"),
+        ("The Verge", "https://www.theverge.com/rss/index.xml"),
+        ("Ars Technica", "https://feeds.arstechnica.com/arstechnica/index"),
         ("IGN", "https://feeds.ign.com/ign/all"),
-        ("TheVerge", "https://www.theverge.com/rss/index.xml"),
-        ("BBC Tech", "https://feeds.bbci.co.uk/news/technology/rss.xml")
+        ("Tom's Hardware", "https://www.tomshardware.com/feeds/all"),
+        ("TechCrunch", "https://techcrunch.com/feed/"),
+        ("PC Gamer", "https://www.pcgamer.com/rss/")
     ] if lang == "EN" else [
-        ("Google News TR", "https://news.google.com/rss?hl=tr&gl=TR&ceid=TR:tr"),
-        ("Google News Bilim/Teknoloji", "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=tr&gl=TR&ceid=TR:tr"),
         ("Webtekno", "https://www.webtekno.com/rss.xml"),
         ("DonanımHaber", "https://www.donanimhaber.com/rss/tum/"),
+        ("ShiftDelete", "https://shiftdelete.net/feed"),
+        ("Technopat", "https://www.technopat.net/feed/"),
         ("IGN", "https://feeds.ign.com/ign/all")
     ]
 
@@ -109,7 +118,7 @@ def fetch_all_sources(lang="EN"):
             r = requests.get(feed_url, headers=BROWSER_HEADERS, timeout=10)
             if r.status_code == 200:
                 root = ET.fromstring(r.content)
-                entries = root.findall(".//item")[:6] + root.findall(".//{http://www.w3.org/2005/Atom}entry")[:6]
+                entries = root.findall(".//item")[:5] + root.findall(".//{http://www.w3.org/2005/Atom}entry")[:5]
                 for entry in entries:
                     t = entry.find("title")
                     if t is None:
@@ -137,15 +146,15 @@ def fetch_all_sources(lang="EN"):
         except Exception:
             pass
 
-    subs = ["Games", "technology", "science", "Futurology"] if lang == "EN" else ["technology", "bilim", "oyun"]
+    subs = ["hardware", "pcgaming", "Games", "artificial", "space"] if lang == "EN" else ["technology", "pcgaming", "artificial"]
     for sub in subs:
         try:
             url = f"https://www.reddit.com/r/{sub}/hot.json?limit=5"
-            r = requests.get(url, headers={"User-Agent": "BreakingNewsHunter/7.0"}, timeout=8)
+            r = requests.get(url, headers={"User-Agent": "TechViralHunter/10.0"}, timeout=8)
             if r.status_code == 200:
                 for p in r.json().get("data", {}).get("children", []):
                     d = p.get("data", {})
-                    if not d.get("stickied") and d.get("score", 0) > 500:
+                    if not d.get("stickied") and d.get("score", 0) > 1000:
                         img = ""
                         preview = d.get("preview", {}).get("images", [])
                         if preview:
@@ -161,16 +170,16 @@ def fetch_all_sources(lang="EN"):
             pass
 
     random.shuffle(items)
-    selected = items[:28]
+    selected = items[:25]
     for idx, it in enumerate(selected):
         it["id"] = idx
     return selected
 
 # ==========================================
-# 3. GEMINI VİRAL HABER SEÇİCİ
+# 3. GEMINI SIKI KALİTE & GÖRSEL PLANLAYICI
 # ==========================================
 def evaluate_and_write_script(feed_items, history_list, lang="EN"):
-    past = "\n".join(history_list[-25:]) if history_list else "None"
+    past = "\n".join(history_list[-35:]) if history_list else "None"
     feed_lines = "\n".join([
         f"ID:{it['id']} | [{it['source']}] {it['title']} — Details: {it.get('summary', '')}"
         for it in feed_items
@@ -178,7 +187,7 @@ def evaluate_and_write_script(feed_items, history_list, lang="EN"):
 
     if lang == "EN":
         prompt = f"""
-You are a viral YouTube Shorts producer. Your channel ONLY covers mind-blowing tech, AI breakthroughs, major gaming news, space/science discoveries, and massive internet/pop-culture events.
+You are an elite, ultra-selective YouTube Shorts producer. Your channel ONLY posts mind-blowing tech, AI breakthroughs, major GPU/hardware leaks, huge AAA gaming news, or massive space/science discoveries.
 
 LIVE FEED:
 {feed_lines}
@@ -186,27 +195,28 @@ LIVE FEED:
 ALREADY PUBLISHED (NEVER REPEAT):
 {past}
 
-STRICT RULES:
-1. BORING TOPICS ARE STRICTLY BANNED: Never pick routine politics, diplomatic meetings, stock market fluctuations, local crime, or mundane corporate earnings.
-2. Pick the SINGLE most fascinating, real, verified story from the feed. If ALL items are boring, set "publish": false.
-3. NEVER fabricate or exaggerate facts. Stick 100% to the real facts in the item.
-4. Write a punchy 22-27 second Shorts script (55-70 words). Start with a gripping hook, explain the cool part fast, end with a sharp question.
-5. "image_queries": Provide 4 exact, specific search queries to find REAL news photos, product shots, or gameplay screenshots of this exact news story (e.g. ["NVIDIA RTX 5090 graphics card", "Jensen Huang NVIDIA keynote", "RTX 5090 benchmark", "NVIDIA GPU"]).
+STRICT QUALITY & ANTI-TRASH RULES:
+1. INSTANT REJECT (BANNED): Shopping deals, discounts, minor app/OS patches, routine corporate earnings, politics, opinion pieces, boring gadget reviews, or clickbait fluff.
+2. Score the single best real story from 1 to 10 on genuine viral shock value ("viral_score"). If even the best item in the feed is below 8, you MUST return "publish": false!
+3. Stick 100% to verified facts in the item. Never exaggerate or invent claims.
+4. Write a high-retention 32-36 second Shorts script (82-95 words). Hook the viewer in the first 3 seconds with the biggest fact, explain why it matters fast, end with a debate-sparking question.
+5. "image_queries": Provide 4 DISTINCT, hyper-specific English search queries for DuckDuckGo Image Search so that every 4 seconds of the video displays a COMPLETELY DIFFERENT real photo, hardware shot, or gameplay screenshot of this exact story (never generic stock words like "technology" or "AI brain").
 6. Output ONLY valid JSON:
 {{
   "publish": true,
+  "viral_score": 9,
   "selected_id": 0,
   "topic_id": "short factual summary",
-  "title": "Punchy accurate title under 55 chars without colons #shorts #tech #news",
-  "description": "Engaging 2-sentence description with hashtags.",
-  "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8", "shorts", "news"],
+  "title": "Punchy accurate title under 55 chars without colons #shorts #tech #gaming",
+  "description": "Engaging 2-sentence description with relevant hashtags.",
+  "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tech", "gaming", "news", "shorts"],
   "script": "Spoken English narration only.",
-  "image_queries": ["exact query 1", "exact query 2", "exact query 3", "exact query 4"]
+  "image_queries": ["specific query 1", "specific query 2", "specific query 3", "specific query 4"]
 }}
 """
     else:
         prompt = f"""
-Sen viral bir YouTube Shorts yapımcısısın. Kanalın SADECE akıl almaz teknoloji/yapay zeka gelişmeleri, büyük oyun haberleri, uzay/bilim keşifleri ve herkesin ilgisini çekecek çarpıcı olayları paylaşır.
+Sen çok seçici bir YouTube Shorts yapımcısısın. Kanalın SADECE dev yapay zeka gelişmeleri, yeni ekran kartı/telefon sızıntıları, büyük oyun duyuruları/yasakları veya akıl almaz bilim/uzay keşiflerini paylaşır.
 
 CANLI HABER AKIŞI:
 {feed_lines}
@@ -214,22 +224,23 @@ CANLI HABER AKIŞI:
 DAHA ÖNCE YAYINLANANLAR (ASLA TEKRAR ETME):
 {past}
 
-KESİN KURALLAR:
-1. SIKICI HABERLER KESİNLİKLE YASAK: Siyasetçi açıklamaları, bakan görüşmeleri, borsa/döviz yorumları, sıradan adliye haberleri veya şirket bilançolarını ASLA seçme.
-2. Listeden izleyiciyi gerçekten şaşırtacak, merak uyandıracak GERÇEK ve DOĞRULANMIŞ tek bir haberi seç. Eğer listedekilerin hepsi sıkıcıysa "publish": false döndür.
-3. ASLA yalan bilgi uydurma veya abartma. Sadece haberdeki gerçek bilgiyi anlat.
-4. 22-27 saniyelik (55-68 kelimelik) çok akıcı, temposu yüksek bir Türkçe metin yaz. İlk cümle merak uyandırsın, son cümle yorum sordursun.
-5. "image_queries": Bu haberle ilgili GERÇEK haber fotoğrafları, ürün görselleri veya oyun ekran görüntüleri bulmak için 4 adet net arama terimi yaz (örneğin ["OpenAI GPT-5", "Sam Altman OpenAI", "ChatGPT interface", "OpenAI logo"]).
+KESİN KALİTE KURALLARI:
+1. ANINDA ELE (YASAKLI): İndirim/kampanya haberleri, ufak uygulama güncellemeleri, siyaset, borsa/döviz, sıradan magazin veya sıkıcı şirket açıklamaları.
+2. Listedeki en iyi habere viral etki gücüne göre 1'den 10'a kadar puan ver ("viral_score"). En iyi haber bile 8 puanın altındaysa KESİNLİKLE "publish": false döndür!
+3. Haberdeki gerçek bilgilere %100 sadık kal, asla bilgi uydurma.
+4. 32-36 saniyelik (80-92 kelimelik) akıcı, temposu yüksek Türkçe metin yaz. İlk 3 saniyede doğrudan şaşırtıcı gerçeği söyle, sonunda yorum sordur.
+5. "image_queries": DuckDuckGo Görsel Arama'da videonun her 4 saniyesinde BİRBİRİNDEN TAMAMEN FARKLI gerçek fotoğraflar/oyun ekran görüntüleri göstermek için 4 adet net İNGİLİZCE arama terimi yaz (asla genel kelimeler yazma, doğrudan ürün/oyun/kişi adını yaz).
 6. SADECE geçerli JSON döndür:
 {{
   "publish": true,
+  "viral_score": 9,
   "selected_id": 0,
   "topic_id": "haberin gercek kisa ozeti",
-  "title": "İki nokta kullanmadan 55 karakter altı ilgi çekici doğru başlık #shorts #teknoloji #haber",
+  "title": "İki nokta kullanmadan 55 karakter altı çarpıcı başlık #shorts #teknoloji #oyun",
   "description": "Haberi özetleyen dikkat çekici 2 cümlelik Türkçe açıklama ve hashtagler.",
-  "youtube_tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5", "etiket6", "teknoloji", "gündem", "haber", "shorts"],
+  "youtube_tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5", "teknoloji", "oyun", "haber", "shorts"],
   "script": "Sadece seslendirilecek Türkçe metin.",
-  "image_queries": ["exact query 1", "exact query 2", "exact query 3", "exact query 4"]
+  "image_queries": ["specific english query 1", "specific english query 2", "specific english query 3", "specific english query 4"]
 }}
 """
 
@@ -241,7 +252,7 @@ KESİN KURALLAR:
     return data
 
 # ==========================================
-# 4. NEURAL SES + KELİME KELİME PARLAYAN ALTYAZI
+# 4. NEURAL SES + KELİME KELİME ALTYAZI
 # ==========================================
 def format_ass_time(seconds):
     h = int(seconds // 3600)
@@ -254,8 +265,8 @@ def tr_upper(text):
     return text.replace("i", "İ").replace("ı", "I").upper()
 
 async def generate_voice_and_ass(text, lang="EN", audio_path="voice.mp3", ass_path="subs.ass"):
-    voices = ["en-US-AndrewNeural", "en-US-BrianNeural", "en-US-GuyNeural"] if lang == "EN" else ["tr-TR-AhmetNeural", "tr-TR-EmelNeural"]
-    banner_text = "BREAKING NEWS" if lang == "EN" else "SON DAKİKA"
+    voices = ["en-US-AndrewNeural", "en-US-BrianNeural"] if lang == "EN" else ["tr-TR-AhmetNeural", "tr-TR-EmelNeural"]
+    banner_text = "BREAKING TECH & GAMING" if lang == "EN" else "SON DAKİKA"
 
     word_timings = []
     success = False
@@ -264,7 +275,7 @@ async def generate_voice_and_ass(text, lang="EN", audio_path="voice.mp3", ass_pa
     for attempt in range(4):
         voice_name = voices[attempt % len(voices)]
         try:
-            communicate = edge_tts.Communicate(text, voice_name, rate="+7%")
+            communicate = edge_tts.Communicate(text, voice_name, rate="+6%")
             temp_timings = []
             with open(audio_path, "wb") as f:
                 async for chunk in communicate.stream():
@@ -281,7 +292,6 @@ async def generate_voice_and_ass(text, lang="EN", audio_path="voice.mp3", ass_pa
             if os.path.exists(audio_path) and os.path.getsize(audio_path) > 2000:
                 word_timings = temp_timings
                 success = True
-                print(f"[{lang}] Ses uretildi ({voice_name})")
                 break
         except Exception as e:
             last_err = e
@@ -290,7 +300,7 @@ async def generate_voice_and_ass(text, lang="EN", audio_path="voice.mp3", ass_pa
     if not success:
         raise RuntimeError(f"Ses uretilemedi: {last_err}")
 
-    total_end = (word_timings[-1]["end"] + 0.5) if word_timings else 26.0
+    total_end = (word_timings[-1]["end"] + 0.5) if word_timings else 34.0
 
     ass_header = f"""[Script Info]
 ScriptType: v4.00+
@@ -299,8 +309,8 @@ PlayResY: 1920
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,DejaVu Sans,78,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,5,60,60,250,1
-Style: Banner,DejaVu Sans,44,&H00FFFFFF,&H00FFFFFF,&H000000CC,&H000000CC,-1,0,0,0,100,100,2,0,3,14,0,8,40,40,180,1
+Style: Default,DejaVu Sans,76,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,5,60,60,250,1
+Style: Banner,DejaVu Sans,42,&H00FFFFFF,&H00FFFFFF,&H000000CC,&H000000CC,-1,0,0,0,100,100,2,0,3,14,0,8,40,40,180,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -334,80 +344,63 @@ Dialogue: 1,0:00:00.00,{format_ass_time(total_end)},Banner,,0,0,0,,  {banner_tex
         f.write(ass_header + "\n".join(lines))
 
 # ==========================================
-# 5. SIFIR PIXABAY — GERÇEK HABER FOTOĞRAFI MOTORU
+# 5. DUCKDUCKGO TEKRARSIZ HD GÖRSEL MOTORU
 # ==========================================
-def scrape_article_images(article_url):
-    """Haber sayfasının içindeki kapak ve haber fotoğraflarını kazır."""
-    found = []
-    if not article_url:
-        return found
-    try:
-        r = requests.get(article_url, headers=BROWSER_HEADERS, timeout=10, allow_redirects=True)
-        if r.status_code == 200:
-            # 1. og:image
-            for m in re.finditer(r'property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r.text, re.IGNORECASE):
-                u = m.group(1).replace("&amp;", "&")
-                if u.startswith("http") and "google.com" not in u and "gstatic" not in u:
-                    found.append(u)
-            # 2. Sayfa içindeki büyük haber görselleri
-            for m in re.finditer(r'<img[^>]+src=["\'](https?://[^"\']+\.(?:jpg|jpeg|png|webp)[^"\']*)["\']', r.text, re.IGNORECASE):
-                u = m.group(1).replace("&amp;", "&")
-                if not any(bad in u.lower() for bad in ["logo", "icon", "avatar", "sprite", "ads", "banner", "1x1", "pixel"]):
-                    if u not in found:
-                        found.append(u)
-    except Exception:
-        pass
-    return found[:4]
+def search_ddgs_images(queries, used_images_set, max_needed=9):
+    found_urls = []
+    seen_domains = set()
 
-def search_bing_news_images(queries, limit=6):
-    """Bing Görsel Arama üzerinden haberle birebir ilgili gerçek fotoğrafları çeker."""
-    urls = []
     for q in queries:
-        if len(urls) >= limit:
+        if len(found_urls) >= max_needed:
             break
         try:
-            search_url = f"https://www.bing.com/images/search?q={requests.utils.quote(q)}&qft=+filterui:imagesize-large&form=IRFLTR"
-            r = requests.get(search_url, headers=BROWSER_HEADERS, timeout=10)
-            if r.status_code == 200:
-                matches = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', r.text)
-                for m_url in matches[:4]:
-                    if not any(bad in m_url.lower() for bad in ["tiktok", "instagram", "facebook", "svg", "gif"]):
-                        if m_url not in urls:
-                            urls.append(m_url)
-                            if len(urls) >= limit:
-                                break
-        except Exception:
-            pass
-    return urls
+            with DDGS() as ddgs:
+                results = ddgs.images(q, region="us-en", safesearch="moderate", size="Large", max_results=8)
+                per_query_count = 0
+                for res in results:
+                    img_u = res.get("image", "")
+                    w = res.get("width", 0)
+                    h = res.get("height", 0)
+                    if not img_u or img_u in used_images_set or img_u in found_urls:
+                        continue
+                    if any(bad in img_u.lower() for bad in ["logo", "icon", "svg", "gif", "avatar", "placeholder", "gstatic", "ytimg", "shutterstock", "gettyimages", "istockphoto"]):
+                        continue
+                    if w >= 640 and h >= 360:
+                        domain = img_u.split("/")[2] if len(img_u.split("/")) > 2 else img_u
+                        if domain in seen_domains and len(found_urls) < max_needed - 2:
+                            continue
+                        seen_domains.add(domain)
+                        found_urls.append(img_u)
+                        per_query_count += 1
+                        if per_query_count >= 3 or len(found_urls) >= max_needed:
+                            break
+            time.sleep(1.2)
+        except Exception as e:
+            print(f"DDGS gorsel arama uyarisi ({q}): {e}")
+    return found_urls
 
-def search_youtube_thumbnails(query, limit=3):
-    """Konuyla ilgili YouTube videolarının HD kapak fotoğraflarını yedek olarak çeker."""
-    urls = []
-    try:
-        r = requests.get(f"https://www.youtube.com/results?search_query={requests.utils.quote(query)}", headers=BROWSER_HEADERS, timeout=10)
-        if r.status_code == 200:
-            vids = re.findall(r'"videoId":"([a-zA-Z0-9_-]{11})"', r.text)
-            seen = set()
-            for vid in vids:
-                if vid not in seen:
-                    seen.add(vid)
-                    urls.append(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
-                    if len(urls) >= limit:
-                        break
-    except Exception:
-        pass
-    return urls
-
-def make_animated_photo_clip(img_url, out_clip, duration=3.8, zoom_in=True):
-    """Gerçek haber fotoğrafını bulanık arka plan + çerçeveli HD ön plan + dinamik zoom ile videoya dönüştürür."""
-    raw_img = out_clip + "_raw.jpg"
+def download_and_validate_image(img_url, save_path):
+    """Görseli indirir, boyutunu ve sağlamlığını doğrular, temiz JPG kaydeder."""
     try:
         r = requests.get(img_url, headers=BROWSER_HEADERS, timeout=10)
-        if r.status_code != 200 or len(r.content) < 5000:
+        if r.status_code != 200 or len(r.content) < 15000:
             return False
-        with open(raw_img, "wb") as f:
-            f.write(r.content)
+        im = Image.open(io.BytesIO(r.content))
+        im.verify()
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+        w, h = im.size
+        if w < 600 or h < 340:
+            return False
+        im.save(save_path, format="JPEG", quality=92)
+        return True
+    except Exception:
+        return False
 
+def make_animated_photo_clip(img_url, out_clip, duration=4.2, zoom_in=True):
+    raw_img = out_clip + "_clean.jpg"
+    if not download_and_validate_image(img_url, raw_img):
+        return False
+    try:
         frames = int(duration * 30)
         zoom_expr = f"1+0.14*(on/{frames})" if zoom_in else f"1.14-0.14*(on/{frames})"
 
@@ -421,46 +414,39 @@ def make_animated_photo_clip(img_url, out_clip, duration=3.8, zoom_in=True):
             "-r", "30", "-an", "-c:v", "libx264", "-preset", "fast", out_clip
         ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return os.path.exists(out_clip) and os.path.getsize(out_clip) > 10000
+        return os.path.exists(out_clip) and os.path.getsize(out_clip) > 15000
     except Exception:
         return False
 
-def build_visual_timeline(article_item, image_queries, total_dur, prefix="en"):
+def build_visual_timeline(article_item, image_queries, total_dur, state, prefix="en"):
+    used_set = set(state.get("used_images", []))
     candidate_urls = []
 
-    # 1. RSS içindeki orijinal görsel
-    if article_item.get("image"):
-        candidate_urls.append(article_item["image"])
+    art_img = article_item.get("image", "")
+    if art_img and art_img not in used_set and "ytimg" not in art_img:
+        candidate_urls.append(art_img)
 
-    # 2. Haberin kendi web sayfasındaki gerçek görseller
-    for u in scrape_article_images(article_item.get("link", "")):
+    ddg_urls = search_ddgs_images(image_queries, used_set, max_needed=10)
+    for u in ddg_urls:
         if u not in candidate_urls:
             candidate_urls.append(u)
 
-    # 3. Bing Görsel Arama ile konuya özel gerçek haber fotoğrafları
-    for u in search_bing_news_images(image_queries, limit=6):
-        if u not in candidate_urls:
-            candidate_urls.append(u)
-
-    # 4. Yedek: Konuyla ilgili YouTube HD kapak görselleri
-    if len(candidate_urls) < 4 and image_queries:
-        for u in search_youtube_thumbnails(image_queries[0], limit=3):
-            if u not in candidate_urls:
-                candidate_urls.append(u)
-
-    print(f"[{prefix.upper()}] Toplam {len(candidate_urls)} gercek haber gorseli bulundu.")
+    print(f"[{prefix.upper()}] {len(candidate_urls)} adet tekrarsiz HD gorsel adayi bulundu.")
 
     valid_clips = []
-    seg_dur = 3.8
+    seg_dur = 4.2
+    needed_clips = max(6, int(total_dur / seg_dur) + 1)
+
     for idx, url in enumerate(candidate_urls):
-        if len(valid_clips) >= 6:
+        if len(valid_clips) >= needed_clips:
             break
-        out_c = f"{prefix}_real_{idx}.mp4"
+        out_c = f"{prefix}_hd_{idx}.mp4"
         if make_animated_photo_clip(url, out_c, duration=seg_dur, zoom_in=(idx % 2 == 0)):
             valid_clips.append(out_c)
-            print(f"[{prefix.upper()}] Gercek gorsel klipi hazirlandi ({len(valid_clips)})")
+            state["used_images"].append(url)
+            print(f"[{prefix.upper()}] Benzersiz HD klip hazirlandi ({len(valid_clips)}/{needed_clips})")
 
-    if not valid_clips:
+    if len(valid_clips) < 5:
         return []
 
     final_seq = []
@@ -522,7 +508,7 @@ def upload_to_youtube(video_path, decision, refresh_token, lang="EN"):
             "title": title,
             "description": f"{desc}\n\n{decision['script']}",
             "tags": clean_tags,
-            "categoryId": "25"
+            "categoryId": "28"
         },
         "status": {
             "privacyStatus": "public",
@@ -545,18 +531,19 @@ def patrol_channel(lang, refresh_token, state, force_run=False):
         print(f"[{lang}] Soguma suresinde ({int((COOLDOWN_SECONDS - elapsed)/60)} dk kaldi), pas geciliyor.")
         return
 
-    print(f"\n[{lang}] Tum kaynaklar taraniyor...")
+    print(f"\n[{lang}] Secilmis teknoloji ve oyun kaynaklari taraniyor...")
     feed_items = fetch_all_sources(lang=lang)
     decision = evaluate_and_write_script(feed_items, state.get("history", []), lang=lang)
 
-    if not decision.get("publish"):
-        print(f"[{lang}] Su an bomba gibi bir haber yok, sikici haber atilmadi.")
+    score = decision.get("viral_score", 0)
+    if not decision.get("publish") or score < 8:
+        print(f"[{lang}] Kalite filtresini gecen haber yok (Max puan: {score}/10). Dandik haber atilmadi.")
         return
 
     selected_id = decision.get("selected_id", 0)
     matched_item = next((it for it in feed_items if it["id"] == selected_id), feed_items[0] if feed_items else {})
 
-    print(f"[{lang}] SECILEN HABER: {decision.get('title')}")
+    print(f"[{lang}] SECILEN HABER ({score}/10): {decision.get('title')}")
     prefix = lang.lower()
     audio_file = f"{prefix}_voice.mp3"
     ass_file = f"{prefix}_subs.ass"
@@ -570,10 +557,10 @@ def patrol_channel(lang, refresh_token, state, force_run=False):
     ]).decode().strip()
     total_dur = float(probe) + 0.4
 
-    image_queries = decision.get("image_queries", [decision.get("topic_id", "breaking news")])
-    seq_clips = build_visual_timeline(matched_item, image_queries, total_dur, prefix=prefix)
+    image_queries = decision.get("image_queries", [decision.get("topic_id", "technology breakthrough")])
+    seq_clips = build_visual_timeline(matched_item, image_queries, total_dur, state, prefix=prefix)
     if not seq_clips:
-        print(f"[{lang}] Gorsel bulunamadi, atlaniyor.")
+        print(f"[{lang}] Yeterli tekrarsiz HD gorsel bulunamadi, video iptal edildi.")
         return
 
     build_video(seq_clips, audio_file, ass_file, out_video, total_dur, prefix=prefix)
