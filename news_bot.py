@@ -27,7 +27,7 @@ YT_REFRESH_TOKEN_EN = os.environ.get("YT_REFRESH_TOKEN_EN")
 YT_REFRESH_TOKEN_TR = os.environ.get("YT_REFRESH_TOKEN_TR")
 
 STATE_FILE = "radar_state.json"
-COOLDOWN_SECONDS = 32400  # 9 saat (Günde maksimum 2-3 video, spam frenini engeller)
+COOLDOWN_SECONDS = 32400  # 9 saat (Günde maks 2-3 video, spam kilidini önler)
 
 GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
@@ -200,7 +200,7 @@ STRICT QUALITY & ANTI-TRASH RULES:
 2. Score the single best real story from 1 to 10 on genuine viral shock value ("viral_score"). If even the best item in the feed is below 8, you MUST return "publish": false!
 3. Stick 100% to verified facts in the item. Never exaggerate or invent claims.
 4. Write a high-retention 32-36 second Shorts script (82-95 words). Hook the viewer in the first 3 seconds with the biggest fact, explain why it matters fast, end with a debate-sparking question.
-5. "image_queries": Provide 4 DISTINCT, hyper-specific English search queries for DuckDuckGo Image Search so that every 4 seconds of the video displays a COMPLETELY DIFFERENT real photo, hardware shot, or gameplay screenshot of this exact story (never generic stock words like "technology" or "AI brain").
+5. "image_queries": Provide 4 DISTINCT, real-world English search queries (2-4 words each) naming the exact product, game, company, or hardware in the story so DuckDuckGo finds real press photos/screenshots (e.g. ["NVIDIA RTX 5090", "Jensen Huang NVIDIA", "RTX 5090 PCB", "Blackwell GPU chip"]). NEVER use generic stock phrases like "green screen code", "binary stream", or "abstract neural network".
 6. Output ONLY valid JSON:
 {{
   "publish": true,
@@ -211,7 +211,7 @@ STRICT QUALITY & ANTI-TRASH RULES:
   "description": "Engaging 2-sentence description with relevant hashtags.",
   "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tech", "gaming", "news", "shorts"],
   "script": "Spoken English narration only.",
-  "image_queries": ["specific query 1", "specific query 2", "specific query 3", "specific query 4"]
+  "image_queries": ["exact query 1", "exact query 2", "exact query 3", "exact query 4"]
 }}
 """
     else:
@@ -229,7 +229,7 @@ KESİN KALİTE KURALLARI:
 2. Listedeki en iyi habere viral etki gücüne göre 1'den 10'a kadar puan ver ("viral_score"). En iyi haber bile 8 puanın altındaysa KESİNLİKLE "publish": false döndür!
 3. Haberdeki gerçek bilgilere %100 sadık kal, asla bilgi uydurma.
 4. 32-36 saniyelik (80-92 kelimelik) akıcı, temposu yüksek Türkçe metin yaz. İlk 3 saniyede doğrudan şaşırtıcı gerçeği söyle, sonunda yorum sordur.
-5. "image_queries": DuckDuckGo Görsel Arama'da videonun her 4 saniyesinde BİRBİRİNDEN TAMAMEN FARKLI gerçek fotoğraflar/oyun ekran görüntüleri göstermek için 4 adet net İNGİLİZCE arama terimi yaz (asla genel kelimeler yazma, doğrudan ürün/oyun/kişi adını yaz).
+5. "image_queries": DuckDuckGo Görsel Arama'da haberdeki gerçek ürün, oyun, donanım veya şirketin basın fotoğraflarını bulmak için 4 adet net (2-4 kelimelik) İNGİLİZCE arama terimi yaz. Asla "binary code", "green screen" gibi stok kelimeler kullanma.
 6. SADECE geçerli JSON döndür:
 {{
   "publish": true,
@@ -240,7 +240,7 @@ KESİN KALİTE KURALLARI:
   "description": "Haberi özetleyen dikkat çekici 2 cümlelik Türkçe açıklama ve hashtagler.",
   "youtube_tags": ["etiket1", "etiket2", "etiket3", "etiket4", "etiket5", "teknoloji", "oyun", "haber", "shorts"],
   "script": "Sadece seslendirilecek Türkçe metin.",
-  "image_queries": ["specific english query 1", "specific english query 2", "specific english query 3", "specific english query 4"]
+  "image_queries": ["exact english query 1", "exact english query 2", "exact english query 3", "exact english query 4"]
 }}
 """
 
@@ -346,7 +346,7 @@ Dialogue: 1,0:00:00.00,{format_ass_time(total_end)},Banner,,0,0,0,,  {banner_tex
 # ==========================================
 # 5. DUCKDUCKGO TEKRARSIZ HD GÖRSEL MOTORU
 # ==========================================
-def search_ddgs_images(queries, used_images_set, max_needed=9):
+def search_ddgs_images(queries, used_images_set, max_needed=10):
     found_urls = []
     seen_domains = set()
 
@@ -359,8 +359,12 @@ def search_ddgs_images(queries, used_images_set, max_needed=9):
                 per_query_count = 0
                 for res in results:
                     img_u = res.get("image", "")
-                    w = res.get("width", 0)
-                    h = res.get("height", 0)
+                    try:
+                        w = int(res.get("width") or 0)
+                        h = int(res.get("height") or 0)
+                    except (ValueError, TypeError):
+                        w, h = 0, 0
+
                     if not img_u or img_u in used_images_set or img_u in found_urls:
                         continue
                     if any(bad in img_u.lower() for bad in ["logo", "icon", "svg", "gif", "avatar", "placeholder", "gstatic", "ytimg", "shutterstock", "gettyimages", "istockphoto"]):
